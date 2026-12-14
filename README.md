@@ -1,4 +1,4 @@
-# Demo Hoàn Chỉnh — Đề tài 38: Phát hiện Người dùng Bất hợp pháp trong CSDL (Oracle 23ai + Python)
+# Phát hiện Người dùng Bất hợp pháp trong CSDL (Oracle 23ai + Python)
 
 ## Cấu trúc thư mục
 
