@@ -322,7 +322,7 @@ class AuditDetectionEngine:
                     or not ev.sessionid
                     or prev.sessionid == ev.sessionid
                 )
-                if not same_session and dt > self.cfg.dedup_window_seconds:
+                if not same_session:
                     continue
                 if (
                     prev.dbusername == ev.dbusername

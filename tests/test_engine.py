@@ -149,6 +149,65 @@ class TestAuditDetectionEngine(unittest.TestCase):
         self.assertEqual(res.risk_score, 60)
         self.assertEqual([h.tag for h in res.hits], ["DESTRUCTIVE_OPERATION"])
 
+    def test_live_night_after_day_returns_new_midnight_score(self) -> None:
+        """Chạy lệnh giờ hành chính (10:30) rồi đổi sang nửa đêm (02:15) phải trả đúng điểm tăng +15đ."""
+        from web_app import DemoState
+
+        state = DemoState()
+        day_out = state.execute_custom_sql(
+            {
+                "action_mode": "sql",
+                "dbusername": "NV_DAOTAO01",
+                "os_username": "nv_daotao",
+                "userhost": "TRAINING-DEPT-PC",
+                "client_program": "SQL Developer",
+                "time_mode": "day",
+                "sql_text": "SELECT MAGV, HOTEN, MUCLUONG, PHUCAP FROM lab_admin.LUONG",
+            }
+        )
+        day_latest = day_out["latest_live_results"][-1]
+        self.assertEqual(day_latest["risk_score"], 75)
+        self.assertEqual(day_latest["severity"], "HIGH")
+        self.assertNotIn("UNUSUAL_TIME", day_latest["rule_tags"])
+
+        night_out = state.execute_custom_sql(
+            {
+                "action_mode": "sql",
+                "dbusername": "NV_DAOTAO01",
+                "os_username": "nv_daotao",
+                "userhost": "TRAINING-DEPT-PC",
+                "client_program": "SQL Developer",
+                "time_mode": "night",
+                "sql_text": "SELECT MAGV, HOTEN, MUCLUONG, PHUCAP FROM lab_admin.LUONG",
+            }
+        )
+        night_latest = night_out["latest_live_results"][-1]
+        self.assertEqual(night_latest["risk_score"], 90)
+        self.assertEqual(night_latest["severity"], "CRITICAL")
+        self.assertIn("UNUSUAL_TIME", night_latest["rule_tags"])
+
+    def test_live_night_same_sql_as_s05_does_not_cross_merge_sessions(self) -> None:
+        """Chạy LIVE lúc 02:15 cùng SQL với S05 nhưng khác SESSIONID không được gộp chéo với S05."""
+        from web_app import DemoState
+
+        state = DemoState()
+        out = state.execute_custom_sql(
+            {
+                "action_mode": "sql",
+                "dbusername": "NV_DAOTAO01",
+                "os_username": "nv_daotao",
+                "userhost": "TRAINING-DEPT-PC",
+                "client_program": "SQL Developer",
+                "time_mode": "night",
+                "sql_text": "SELECT MUCLUONG FROM lab_admin.LUONG WHERE MAGV = 'GV01'",
+            }
+        )
+        self.assertEqual(len(out["latest_live_results"]), 1)
+        latest = out["latest_live_results"][0]
+        self.assertEqual(latest["scenario_id"], "LIVE")
+        self.assertEqual(latest["risk_score"], 60)
+        self.assertIn("UNUSUAL_TIME", latest["rule_tags"])
+
 
 if __name__ == "__main__":
     unittest.main()

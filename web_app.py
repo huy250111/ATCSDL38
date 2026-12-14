@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""
-Web Dashboard Tương tác Demo Hệ thống Phát hiện Người dùng Bất hợp pháp (Đề tài 38 - ATCSDL).
-Chạy 100% bằng thư viện chuẩn Python 3 (không cần pip install Flask/Streamlit).
-
-Khởi chạy:
-    python3 web_app.py --port 8080
-Sau đó mở trình duyệt tại: http://127.0.0.1:8080
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -37,6 +28,7 @@ class DemoState:
     def reset(self, with_scenarios: bool = True) -> Dict[str, Any]:
         with self._lock:
             self.sim = Oracle23aiSimulator()
+            self._live_seq = 0
             if with_scenarios:
                 self.sim.run_all_scenarios(include_extended=True)
             self.custom_rows: List[Dict[str, Any]] | None = None
@@ -85,10 +77,16 @@ class DemoState:
             client = str(payload.get("client_program", "SQL Developer"))
             client_id = str(payload.get("client_identifier", ""))
             time_mode = str(payload.get("time_mode", "day"))
-            sessionid = str(payload.get("sessionid", "90001"))
+            self._live_seq += 1
+            raw_sessionid = str(payload.get("sessionid", "")).strip()
+            sessionid = raw_sessionid or f"9{self._live_seq:04d}"
 
             now = datetime.now()
-            ts = now.replace(hour=2, minute=15, second=0) if time_mode == "night" else now.replace(hour=10, minute=30, second=0)
+            ts = (
+                now.replace(hour=2, minute=15, second=0, microsecond=0)
+                if time_mode == "night"
+                else now.replace(hour=10, minute=30, second=0, microsecond=0)
+            )
 
             before_len = len(self.sim.audit_trail)
             rows_out = None
@@ -139,8 +137,15 @@ class DemoState:
                 )
 
             new_raw = self.sim.audit_trail[before_len:]
+            new_entry_ids = {int(r["ENTRY_ID"]) for r in new_raw}
             dash = self._build_dashboard_unlocked()
-            latest_events = [e for e in dash["events"] if e["scenario_id"] == "LIVE"][-10:]
+            # Lọc đúng sự kiện vừa thực thi theo ENTRY_ID thay vì cắt [-10:] theo timestamp
+            # (vì chế độ nửa đêm 02:15 sẽ bị sắp xếp ĐỨNG TRƯỚC các lệnh giờ hành chính 10:30).
+            latest_events = [
+                e
+                for e in dash["events"]
+                if new_entry_ids.intersection(e.get("merged_entry_ids") or [e.get("entry_id")])
+            ]
             return {
                 "return_code": rc,
                 "query_rows": rows_out,
@@ -641,7 +646,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       const tb = document.getElementById('eventsTbody');
       tb.innerHTML = filtered.map(e => `
-        <tr class="${selectedIdx === e._idx ? 'selected' : ''}" onclick="selectEvent(${e._idx})">
+        <tr data-idx="${e._idx}" class="${selectedIdx === e._idx ? 'selected' : ''}" onclick="selectEvent(${e._idx})">
           <td><b>${esc(e.scenario_id || '-')}</b></td>
           <td style="white-space:nowrap; font-family:monospace; font-size:0.78rem;">${esc(e.timestamp.replace('T',' '))}</td>
           <td><b>${esc(e.dbusername)}</b>${e.client_identifier ? `<br><span style="color:var(--accent);font-size:0.73rem;">↳ ${esc(e.client_identifier)}</span>` : ''}</td>
@@ -653,9 +658,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </tr>
       `).join('');
 
-      if (filtered.length > 0 && (selectedIdx === null || !filtered.some(x => x._idx === selectedIdx))) {
-        const defaultPick = filtered.find(x => x.severity === 'CRITICAL') || filtered[0];
-        selectEvent(defaultPick._idx);
+      if (filtered.length > 0) {
+        if (selectedIdx === null || !filtered.some(x => x._idx === selectedIdx)) {
+          const defaultPick = filtered.find(x => x.severity === 'CRITICAL') || filtered[0];
+          selectEvent(defaultPick._idx);
+        } else {
+          selectEvent(selectedIdx);
+        }
       }
     }
 
@@ -663,7 +672,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
       selectedIdx = idx;
       const e = DATA.events[idx];
       if (!e) return;
-      document.querySelectorAll('#eventsTbody tr').forEach(tr => tr.classList.remove('selected'));
+      document.querySelectorAll('#eventsTbody tr').forEach(tr => {
+        tr.classList.toggle('selected', Number(tr.dataset.idx) === idx);
+      });
       const f = e.forensics_5w;
       const hitsHtml = e.hits.length
         ? e.hits.map(h => `<li><span class="tag-pill">${esc(h.group)} • ${esc(h.tag)} (+${h.points}đ)</span> ${esc(h.reason)}</li>`).join('')
@@ -727,8 +738,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
         return;
       }
       DATA = out.dashboard;
-      renderAll();
       const latest = out.latest_live_results[out.latest_live_results.length - 1];
+      if (latest && DATA && DATA.events) {
+        const latestIdx = DATA.events.findIndex(e => e.entry_id === latest.entry_id);
+        if (latestIdx >= 0) selectedIdx = latestIdx;
+      }
+      renderAll();
       document.getElementById('sandboxResult').innerHTML = `
         <div class="w5-item" style="border-left-color:${out.return_code === 0 ? 'var(--low)' : 'var(--crit)'}">
           <div class="k">1. Kết quả thực thi tầng Oracle (RETURN_CODE = ${out.return_code})</div>
@@ -738,12 +753,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
         <div class="w5-item">
           <div class="k">2. Bản ghi thô sinh ra trong UNIFIED_AUDIT_TRAIL (${out.emitted_raw_audit.length} dòng)</div>
-          <div class="v"><pre>${esc(JSON.stringify(out.emitted_raw_audit.map(r => ({ENTRY_ID: r.ENTRY_ID, AUDIT_TYPE: r.AUDIT_TYPE, POLICIES: r.UNIFIED_AUDIT_POLICIES, FGA: r.FGA_POLICY_NAME, RC: r.RETURN_CODE})), null, 2))}</pre></div>
+          <div class="v"><pre>${esc(JSON.stringify(out.emitted_raw_audit.map(r => ({ENTRY_ID: r.ENTRY_ID, TIMESTAMP: r.EVENT_TIMESTAMP, AUDIT_TYPE: r.AUDIT_TYPE, POLICIES: r.UNIFIED_AUDIT_POLICIES, FGA: r.FGA_POLICY_NAME, RC: r.RETURN_CODE})), null, 2))}</pre></div>
         </div>
         ${latest ? `
         <div class="w5-item" style="border-left-color:var(--high)">
           <div class="k">3. Kết quả chấm điểm & Khử trùng lặp Python — <span class="badge sev-${latest.severity}">${latest.severity} (${latest.risk_score}đ)</span></div>
-          <div class="v"><b>AUDIT_TYPE sau gộp:</b> ${esc(latest.audit_type)} | <b>Rule tags:</b> ${esc(latest.rule_tags.join(', ') || '(Không vi phạm)')}<br><b>Why:</b> ${esc(latest.forensics_5w.why)}</div>
+          <div class="v"><b>Thời điểm:</b> ${esc(latest.forensics_5w.when)}<br><b>AUDIT_TYPE sau gộp:</b> ${esc(latest.audit_type)} | <b>Rule tags:</b> ${esc(latest.rule_tags.join(', ') || '(Không vi phạm)')}<br><b>Why:</b> ${esc(latest.forensics_5w.why)}</div>
         </div>` : ''}
       `;
     }
@@ -808,7 +823,28 @@ HTML_PAGE = r"""<!DOCTYPE html>
       a.click();
     }
 
-    loadDashboard();
+    async function initApp() {
+      await loadDashboard();
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get('tab');
+      const preset = params.get('preset');
+      const pick = params.get('select');
+      if (pick && DATA && DATA.events) {
+        const idx = DATA.events.findIndex(e => e.scenario_id === pick);
+        if (idx >= 0) selectEvent(idx);
+      }
+      if (tab === 'sandbox') {
+        switchTab('sandbox', document.querySelectorAll('.tab-btn')[1]);
+        if (preset) {
+          applyPreset(preset);
+          if (params.get('autorun') === '1') {
+            await runSandboxSql();
+          }
+        }
+      }
+    }
+
+    initApp();
   </script>
 </body>
 </html>
