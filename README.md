@@ -1,7 +1,5 @@
 # Demo Hoàn Chỉnh — Đề tài 38: Phát hiện Người dùng Bất hợp pháp trong CSDL (Oracle 23ai + Python)
 
-Bộ mã nguồn thực nghiệm đồng bộ 100% với thiết kế của báo cáo BTL môn **An toàn Cơ sở dữ liệu** (Khoa ATTT — Học viện Kỹ thuật Mật mã), đồng thời khắc phục toàn bộ lỗi cú pháp Oracle 23ai và bổ sung 2 kịch bản mở rộng (`S10: QUERY_BURST` và `S11: Web Connection Pool CLIENT_IDENTIFIER`).
-
 ## Cấu trúc thư mục
 
 ```text
